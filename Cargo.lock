@@ -3,17 +3,17 @@
 version = 4
 
 [[package]]
-name = "hinge"
+name = "iio-hinge-rs"
 version = "0.1.0"
 
 [[package]]
-name = "rotation"
+name = "iio-rotation-rs"
 version = "0.1.0"
 
 [[package]]
-name = "yoga-mode"
+name = "yoga-book-modes"
 version = "0.1.0"
 dependencies = [
- "hinge",
- "rotation",
+ "iio-hinge-rs",
+ "iio-rotation-rs",
 ]

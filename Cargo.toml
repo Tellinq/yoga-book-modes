@@ -1,8 +1,8 @@
 [package]
-name = "yoga-mode"
+name = "yoga-book-modes"
 version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-hinge = { path = "../hinge" }
-rotation = { path = "../rotation" }
+iio-hinge-rs = { path = "../iio-hinge-rs" }
+iio-rotation-rs = { path = "../iio-rotation-rs" }

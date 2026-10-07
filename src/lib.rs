@@ -108,6 +108,90 @@ pub fn get_current_mode(top_index: usize, bottom_index: usize, unknown_sticky: b
     mode
 }
 
+/// Follows the posture over time: keeps the sensors open between readings and feeds each
+/// reading's orientations and mode into the next, for hysteresis.
+pub struct PostureTracker {
+    hinge: Option<HingeSensor>,
+    /// The top display's accelerometer, then the bottom display's.
+    accels: Option<(AccelSensor, AccelSensor)>,
+    top: (Orientation, Tilt),
+    bottom: (Orientation, Tilt),
+    mode: Option<String>,
+    closing_lid_angle: f64,
+    keep_unknown: bool,
+}
+
+impl PostureTracker {
+    /// Detects the sensors; `top_index` and `bottom_index` pick the displays' accelerometers.
+    pub fn new(top_index: usize, bottom_index: usize) -> Self {
+        let hinge = HingeSensor::detect().into_iter().next();
+        let mut accels: Vec<Option<AccelSensor>> = AccelSensor::detect().into_iter().map(Some).collect();
+        let mut take = |index: usize| accels.get_mut(index).and_then(Option::take);
+        let (top, bottom) = (take(top_index), take(bottom_index));
+        Self {
+            hinge,
+            accels: top.zip(bottom),
+            top: (Orientation::Normal, Tilt::Undefined),
+            bottom: (Orientation::Normal, Tilt::Undefined),
+            mode: None,
+            closing_lid_angle: CLOSING_LID_ANGLE,
+            keep_unknown: false,
+        }
+    }
+
+    /// Hinge angle at or below which the lid counts as closing (default [`CLOSING_LID_ANGLE`]).
+    pub fn closing_lid_angle(mut self, angle: f64) -> Self {
+        self.closing_lid_angle = angle;
+        self
+    }
+
+    /// Keeps the previous mode when a reading is `Unknown`, which shows up briefly while moving
+    /// between postures.
+    pub fn keep_unknown(mut self, keep: bool) -> Self {
+        self.keep_unknown = keep;
+        self
+    }
+
+    /// The mode from the last update, if any.
+    pub fn mode(&self) -> Option<&str> {
+        self.mode.as_deref()
+    }
+
+    /// Hinge angle in degrees: 0 closed, 180 flat, 360 folded back.
+    pub fn hinge_angle(&self) -> Option<f64> {
+        self.hinge.as_ref()?.compute_degree().ok()
+    }
+
+    /// Re-reads the sensors and returns the current mode, e.g. `Laptop:Clamshell` or `Tent`.
+    /// `None` if the hinge sensor isn't available.
+    pub fn update(&mut self) -> Option<&str> {
+        let angle = self.hinge_angle()?;
+        self.update_with_hinge(angle)
+    }
+
+    /// Like [`update`](Self::update), with the hinge angle given instead of read.
+    ///
+    /// Without accelerometers, the hinge alone still tells a closing or closed lid apart; any
+    /// other posture gives `None`.
+    pub fn update_with_hinge(&mut self, angle: f64) -> Option<&str> {
+        let prev = self.mode.as_deref().unwrap_or("");
+        let Some((top_sensor, bottom_sensor)) = &self.accels else {
+            let mode = classify_mode_with(angle, Orientation::Normal, Tilt::Undefined, Orientation::Normal, Tilt::Undefined, prev, self.closing_lid_angle);
+            self.mode = matches!(mode.as_str(), "Laptop:ClosingLid" | "Laptop:Closed").then_some(mode);
+            return self.mode.as_deref();
+        };
+        let top = top_sensor.compute(self.top.0, self.top.1).ok()?;
+        let bottom = bottom_sensor.compute(self.bottom.0, self.bottom.1).ok()?;
+        self.top = top;
+        self.bottom = bottom;
+        let mode = classify_mode_with(angle, top.0, top.1, bottom.0, bottom.1, prev, self.closing_lid_angle);
+        if mode != "Unknown" || !self.keep_unknown || self.mode.is_none() {
+            self.mode = Some(mode);
+        }
+        self.mode.as_deref()
+    }
+}
+
 /// Example run function for library usage: Polls sensors and classifies mode.
 pub fn run(top_index: usize, bottom_index: usize, poll_ms: u64) {
     let hinges = HingeSensor::detect();
@@ -173,9 +257,28 @@ mod tests {
     #[test]
     fn closing_lid_hysteresis() {
         // Just above the threshold: still closing if it was, open otherwise.
-        assert_eq!(mode(50.0, "Laptop:ClosingLid"), "Laptop:ClosingLid");
-        assert_eq!(mode(50.0, "Laptop:Clamshell"), "Laptop:Clamshell");
+        assert_eq!(mode(CLOSING_LID_ANGLE + 5.0, "Laptop:ClosingLid"), "Laptop:ClosingLid");
+        assert_eq!(mode(CLOSING_LID_ANGLE + 5.0, "Laptop:Clamshell"), "Laptop:Clamshell");
         assert_eq!(mode(CLOSING_LID_ANGLE + CLOSING_LID_HYSTERESIS + 1.0, "Laptop:ClosingLid"), "Laptop:Clamshell");
+    }
+
+    #[test]
+    fn tracker_without_accels_only_reports_closing() {
+        let mut tracker = PostureTracker {
+            hinge: None,
+            accels: None,
+            top: (Orientation::Normal, Tilt::Undefined),
+            bottom: (Orientation::Normal, Tilt::Undefined),
+            mode: None,
+            closing_lid_angle: CLOSING_LID_ANGLE,
+            keep_unknown: true,
+        };
+        assert_eq!(tracker.update_with_hinge(120.0), None);
+        assert_eq!(tracker.update_with_hinge(30.0), Some("Laptop:ClosingLid"));
+        // Hysteresis carries over from the previous reading.
+        assert_eq!(tracker.update_with_hinge(CLOSING_LID_ANGLE + 5.0), Some("Laptop:ClosingLid"));
+        assert_eq!(tracker.update_with_hinge(0.0), Some("Laptop:Closed"));
+        assert_eq!(tracker.update_with_hinge(120.0), None);
     }
 
     #[test]

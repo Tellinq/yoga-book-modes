@@ -4,5 +4,5 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-iio-hinge-rs = { path = "../iio-hinge-rs" }
-iio-rotation-rs = { path = "../iio-rotation-rs" }
+iio-hinge-rs = { git = "https://github.com/Tellinq/iio-hinge-rs" }
+iio-rotation-rs = { git = "https://github.com/Tellinq/iio-rotation-rs" }

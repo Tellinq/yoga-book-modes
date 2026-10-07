@@ -1,3 +1,5 @@
+pub mod dock;
+
 use iio_hinge_rs::{HingeSensor};
 use iio_rotation_rs::{Orientation, Tilt, AccelSensor};
 

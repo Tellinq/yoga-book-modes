@@ -2,6 +2,7 @@ pub mod dock;
 
 use iio_hinge_rs::{HingeSensor};
 use iio_rotation_rs::{Orientation, Tilt, AccelSensor};
+use std::time::{Duration, Instant};
 
 /// Hinge angle (degrees) at or below which an open laptop is reported as `Laptop:ClosingLid`.
 pub const CLOSING_LID_ANGLE: f64 = 75.0;
@@ -66,13 +67,19 @@ fn classify(hinge_deg: f64, top_orient: Orientation, top_tilt: Tilt, bot_orient:
     if hinge_deg <= 0.0 {
         return "Laptop:Closed".to_string();
     }
+    // Lying flat, a display's accelerometer can't tell its orientation either (gravity is
+    // almost all on one axis), so the orientation carries over from before it was laid down
+    // and may be stale, e.g. sideways from when the laptop was picked up. A flat base is taken
+    // to be the right way round; otherwise a stale reading would keep it out of the laptop
+    // postures for as long as it lies there.
+    let base_upright = bot_orient == Orientation::Normal || matches!(bot_tilt, Tilt::FaceUp | Tilt::FaceDown);
     // Nearly shut, the lid's accelerometer can't tell orientation apart (gravity is almost all
     // on one axis), so only the base is checked.
-    if hinge_deg <= closing_lid_angle && bot_orient == Orientation::Normal {
+    if hinge_deg <= closing_lid_angle && base_upright {
         return "Laptop:ClosingLid".to_string();
     }
     if hinge_deg < 182.0 {
-        if top_orient == Orientation::Normal && bot_orient == Orientation::Normal {
+        if top_orient == Orientation::Normal && base_upright {
             if bot_tilt == Tilt::FaceDown {
                 return "Laptop:Clamshell".to_string();
             }
@@ -120,7 +127,10 @@ pub struct PostureTracker {
     bottom: (Orientation, Tilt),
     mode: Option<String>,
     closing_lid_angle: f64,
-    keep_unknown: bool,
+    /// How long `Unknown` readings keep the previous mode; `None` to report them right away.
+    keep_unknown: Option<Duration>,
+    /// When the current run of `Unknown` readings started.
+    unknown_since: Option<Instant>,
 }
 
 impl PostureTracker {
@@ -137,7 +147,8 @@ impl PostureTracker {
             bottom: (Orientation::Normal, Tilt::Undefined),
             mode: None,
             closing_lid_angle: CLOSING_LID_ANGLE,
-            keep_unknown: false,
+            keep_unknown: None,
+            unknown_since: None,
         }
     }
 
@@ -148,9 +159,19 @@ impl PostureTracker {
     }
 
     /// Keeps the previous mode when a reading is `Unknown`, which shows up briefly while moving
-    /// between postures.
+    /// between postures, for as long as the readings stay `Unknown`.
+    ///
+    /// Prefer [`keep_unknown_for`](Self::keep_unknown_for): a posture the sensors can't place
+    /// then doesn't leave a stale mode behind indefinitely.
     pub fn keep_unknown(mut self, keep: bool) -> Self {
-        self.keep_unknown = keep;
+        self.keep_unknown = keep.then_some(Duration::MAX);
+        self
+    }
+
+    /// Keeps the previous mode through `Unknown` readings for up to `duration`, long enough to
+    /// ride out moving between postures; after that, the mode is `Unknown`.
+    pub fn keep_unknown_for(mut self, duration: Duration) -> Self {
+        self.keep_unknown = Some(duration);
         self
     }
 
@@ -187,7 +208,21 @@ impl PostureTracker {
         self.top = top;
         self.bottom = bottom;
         let mode = classify_mode_with(angle, top.0, top.1, bottom.0, bottom.1, prev, self.closing_lid_angle);
-        if mode != "Unknown" || !self.keep_unknown || self.mode.is_none() {
+        self.record(mode, Instant::now())
+    }
+
+    /// Takes a classified mode, holding on to the previous one through `Unknown` readings as
+    /// configured.
+    fn record(&mut self, mode: String, now: Instant) -> Option<&str> {
+        if mode != "Unknown" {
+            self.unknown_since = None;
+            self.mode = Some(mode);
+            return self.mode.as_deref();
+        }
+        let since = *self.unknown_since.get_or_insert(now);
+        let keep = self.mode.is_some()
+            && self.keep_unknown.is_some_and(|limit| now.duration_since(since) < limit);
+        if !keep {
             self.mode = Some(mode);
         }
         self.mode.as_deref()
@@ -265,6 +300,26 @@ mod tests {
     }
 
     #[test]
+    fn flat_base_with_stale_orientation_is_still_a_laptop() {
+        // The base lies flat (FaceDown), so its orientation is whatever it was before, here
+        // sideways from being picked up.
+        for stale in [Orientation::LeftUp, Orientation::RightUp, Orientation::BottomUp, Orientation::Undefined] {
+            let clamshell = classify_mode(120.0, Orientation::Normal, Tilt::Vertical, stale, Tilt::FaceDown);
+            assert_eq!(clamshell, "Laptop:Clamshell", "base {stale:?}");
+            let closing = classify_mode(30.0, Orientation::Undefined, Tilt::FaceDown, stale, Tilt::FaceDown);
+            assert_eq!(closing, "Laptop:ClosingLid", "base {stale:?}");
+        }
+    }
+
+    #[test]
+    fn upright_base_orientation_still_counts() {
+        // Not flat: a sideways base is held sideways, not a laptop.
+        let mode = classify_mode(120.0, Orientation::Normal, Tilt::Vertical, Orientation::LeftUp, Tilt::TiltedDown);
+        assert_ne!(mode, "Laptop:Propped");
+        assert!(!mode.starts_with("Laptop"));
+    }
+
+    #[test]
     fn tracker_without_accels_only_reports_closing() {
         let mut tracker = PostureTracker {
             hinge: None,
@@ -273,7 +328,8 @@ mod tests {
             bottom: (Orientation::Normal, Tilt::Undefined),
             mode: None,
             closing_lid_angle: CLOSING_LID_ANGLE,
-            keep_unknown: true,
+            keep_unknown: Some(Duration::MAX),
+            unknown_since: None,
         };
         assert_eq!(tracker.update_with_hinge(120.0), None);
         assert_eq!(tracker.update_with_hinge(30.0), Some("Laptop:ClosingLid"));
@@ -288,5 +344,44 @@ mod tests {
         let (_, top_t, bot_o, bot_t) = LAPTOP;
         let mode = classify_mode(20.0, Orientation::Undefined, top_t, bot_o, bot_t);
         assert_eq!(mode, "Laptop:ClosingLid");
+    }
+
+    fn tracker(keep_unknown: Option<Duration>) -> PostureTracker {
+        PostureTracker {
+            hinge: None,
+            accels: None,
+            top: (Orientation::Normal, Tilt::Undefined),
+            bottom: (Orientation::Normal, Tilt::Undefined),
+            mode: None,
+            closing_lid_angle: CLOSING_LID_ANGLE,
+            keep_unknown,
+            unknown_since: None,
+        }
+    }
+
+    #[test]
+    fn unknown_kept_for_a_limited_time() {
+        let mut tracker = tracker(Some(Duration::from_secs(3)));
+        let start = Instant::now();
+        let unknown = || "Unknown".to_string();
+        assert_eq!(tracker.record("Laptop:Clamshell".into(), start), Some("Laptop:Clamshell"));
+        assert_eq!(tracker.record(unknown(), start), Some("Laptop:Clamshell"));
+        assert_eq!(tracker.record(unknown(), start + Duration::from_secs(2)), Some("Laptop:Clamshell"));
+        assert_eq!(tracker.record(unknown(), start + Duration::from_secs(3)), Some("Unknown"));
+        // A placed reading resets the clock.
+        assert_eq!(tracker.record("Tent".into(), start + Duration::from_secs(4)), Some("Tent"));
+        assert_eq!(tracker.record(unknown(), start + Duration::from_secs(5)), Some("Tent"));
+    }
+
+    #[test]
+    fn keep_unknown_flag_still_works() {
+        let start = Instant::now();
+        let mut forever = tracker(Some(Duration::MAX));
+        forever.record("Laptop".into(), start);
+        let later = start + Duration::from_secs(3600);
+        assert_eq!(forever.record("Unknown".into(), later), Some("Laptop"));
+        let mut never = tracker(None);
+        never.record("Laptop".into(), start);
+        assert_eq!(never.record("Unknown".into(), start), Some("Unknown"));
     }
 }

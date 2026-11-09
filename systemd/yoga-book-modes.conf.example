@@ -1,0 +1,21 @@
+# ~/.config/yoga-book-modes.conf, reread when it changes.
+# `yoga-book-modes set KEY VALUE` checks a value before saving it.
+
+# auto, or on/off to override everything below.
+force = auto
+
+# `Tablet` covers Tablet:Flat:* and Tablet:Canvas. Others: Book:Left, Book:Right, Tent, Stand.
+tablet_modes = Tablet
+
+# Hinge angle below which a device that entered a Tablet posture leaves tablet mode.
+exit_angle = 330
+
+dock_forces_laptop = true
+external_keyboard_forces_laptop = true
+ignore_keyboards = Steam Controller
+
+# Monitors are named as in `yoga-book-modes status`. A set matches only exactly those
+# monitors; blocked wins over allowed.
+external_monitor_forces_laptop = true
+#allowed_monitor_sets = CRM 45WQHD240, DEL U2720Q + GSM LG HDR 4K
+#blocked_monitor_sets =

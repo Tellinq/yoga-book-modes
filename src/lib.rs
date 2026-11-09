@@ -1,4 +1,8 @@
+pub mod conf;
 pub mod dock;
+pub mod inputs;
+pub mod monitors;
+pub mod tablet;
 
 use iio_hinge_rs::{HingeSensor};
 use iio_rotation_rs::{Orientation, Tilt, AccelSensor};

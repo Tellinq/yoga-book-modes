@@ -1,0 +1,21 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Tellinq"
+            }
+        ],
+        "Category": "System Information",
+        "Description": "Shows the Yoga Book posture and controls when it counts as tablet mode",
+        "EnabledByDefault": true,
+        "Icon": "tablet",
+        "Id": "dev.tellinq.yogabookmodes",
+        "License": "MIT",
+        "Name": "Tablet Mode",
+        "Version": "1.0"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0",
+    "X-Plasma-NotificationArea": "true",
+    "X-Plasma-NotificationAreaCategory": "Hardware"
+}

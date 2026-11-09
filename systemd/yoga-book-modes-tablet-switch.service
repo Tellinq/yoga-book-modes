@@ -1,0 +1,12 @@
+[Unit]
+Description=Yoga Book 9 tablet-mode switch (SW_TABLET_MODE from the hinge posture)
+# Needs write access to /dev/uinput (the input group).
+ConditionPathExists=/dev/uinput
+
+[Service]
+ExecStart=%h/.local/bin/yoga-book-modes tablet-switch
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

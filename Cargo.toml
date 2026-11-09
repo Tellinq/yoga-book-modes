@@ -6,3 +6,5 @@ edition = "2024"
 [dependencies]
 iio-hinge-rs = { git = "https://github.com/Tellinq/iio-hinge-rs" }
 iio-rotation-rs = { git = "https://github.com/Tellinq/iio-rotation-rs" }
+evdev = "0.13.2"
+libc = "0.2"

@@ -1,13 +1,14 @@
 //! Reads the keyboard dock position exposed by the `lenovo-yb9-kbdock` driver.
 //!
 //! The driver publishes `keyboard_position` in sysfs: `0` = detached, `1` = docked on the
-//! top half of the lower display, `2` = docked on the bottom half. Its input device only
-//! reports `SW_TABLET_MODE`, which doesn't change when the keyboard slides between the two
-//! docked positions, and the attribute isn't `sysfs_notify`-ed, so we poll it.
+//! top half of the lower display, `2` = docked on the bottom half.
 
 use std::{
-    fs,
+    fs::{self, File},
+    io::{Read, Seek},
+    os::fd::AsRawFd,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 const DRIVER_DIR: &str = "/sys/bus/wmi/drivers/lenovo-yb9-kbdock";
@@ -43,11 +44,49 @@ pub struct DockSensor {
     fixed: Option<PathBuf>,
     /// Cached path to the driver's attribute; re-discovered if the module is reloaded.
     found: Option<PathBuf>,
+    open: Option<File>,
 }
 
 impl DockSensor {
     pub fn new(fixed: Option<PathBuf>) -> Self {
-        Self { fixed, found: None }
+        Self { fixed, found: None, open: None }
+    }
+
+    /// Returns when the driver signals a change (`sysfs_notify`) or after `interval`, whichever
+    /// comes first; older drivers and plain test files never signal.
+    pub fn wait(&mut self, interval: Duration) -> Option<DockPosition> {
+        if self.open.is_none() {
+            let path = self.fixed.clone().or_else(|| {
+                self.found = self.found.take().or_else(find_attr);
+                self.found.clone()
+            });
+            self.open = path.and_then(|path| File::open(path).ok());
+            if self.open.is_some() {
+                // sysfs only signals changes after a first read.
+                return self.read_open();
+            }
+        }
+        let Some(file) = &self.open else {
+            std::thread::sleep(interval);
+            return None;
+        };
+        let mut pollfd = libc::pollfd { fd: file.as_raw_fd(), events: libc::POLLPRI | libc::POLLERR, revents: 0 };
+        let timeout = interval.as_millis().min(i32::MAX as u128) as i32;
+        // SAFETY: one valid pollfd, which outlives the call.
+        unsafe { libc::poll(&mut pollfd, 1, timeout) };
+        self.read_open()
+    }
+
+    fn read_open(&mut self) -> Option<DockPosition> {
+        let mut text = String::new();
+        let file = self.open.as_mut()?;
+        let read = file.rewind().and_then(|()| file.read_to_string(&mut text));
+        let position = read.ok().and_then(|_| DockPosition::parse(&text));
+        if position.is_none() {
+            self.open = None;
+            self.found = None;
+        }
+        position
     }
 
     /// Returns `None` if the attribute is missing, unreadable or holds an unknown value.
